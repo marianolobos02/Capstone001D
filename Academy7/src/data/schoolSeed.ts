@@ -59,9 +59,10 @@ function subjectPriority(subject: string) {
   return 4
 }
 
-function makeAssignments(level: number, letter: string, medium = false, courseIndex = 0): SubjectAssignment[] {
-  const cycle = teacherCycle(level, medium)
+function makeAssignments(level: number, letter: string, medium = false, courseIndex = 0, teacherBusy = new Map<string, Set<string>>()): SubjectAssignment[] {
   const classOffset = letter.charCodeAt(0) - 65
+  const sectionCount = medium ? 3 : level <= 4 ? 4 : 3
+  const cycle = medium ? 21 : teacherCycle(level, medium)
   const journey = courseJourney(level, medium)
   const timeSlots = journey === 'morning'
     ? ['08:00–08:40', '08:40–09:20', '09:20–10:00', '10:10–10:50', '10:50–11:30', '11:30–12:10', '12:20–13:00', '13:00–13:40', '13:40–14:20']
@@ -69,8 +70,13 @@ function makeAssignments(level: number, letter: string, medium = false, courseIn
   const courseBusy = new Set<string>()
   const subjects = subjectsForLevel(level, medium).sort((a, b) => subjectPriority(a) - subjectPriority(b))
   return subjects.flatMap((asignatura, index) => {
-    const teacherIndex = cycle + index * 2 + (classOffset % 2)
+    // Cada paralelo recibe un docente distinto para la asignatura.
+    // Antes A y C usaban el mismo profesor, provocando varias clases simultáneas.
+    // Cada paralelo recibe un docente diferente para la asignatura.
+    const teacherIndex = cycle + index * sectionCount + classOffset
     const teacherUsername = teacherIndex === 0 ? 'asilva' : `docente${String(teacherIndex + 1).padStart(2, '0')}`
+    const teacherBlocks = teacherBusy.get(teacherUsername) ?? new Set<string>()
+    teacherBusy.set(teacherUsername, teacherBlocks)
     const sala = asignatura === 'Educación Física' ? 'Gimnasio' : `Sala ${1 + ((index + classOffset) % 5)}`
     const sessions: SubjectAssignment[] = []
     const usedDays = new Set<number>()
@@ -87,9 +93,9 @@ function makeAssignments(level: number, letter: string, medium = false, courseIn
             if (start + blockCount > segment[2] + 1) continue
             const keys = Array.from({ length: blockCount }, (_, block) => `${weekdays[dayIndex]}|${timeSlots[start + block]}`)
             const dayBlocks = subjectDayBlocks.get(dayIndex) ?? 0
-            if (dayBlocks + blockCount <= 3 && keys.every((key) => !courseBusy.has(key))) {
+            if (dayBlocks + blockCount <= 3 && keys.every((key) => !courseBusy.has(key) && !teacherBlocks.has(key))) {
               placement = { dayIndex, start }
-              keys.forEach((key) => courseBusy.add(key))
+              keys.forEach((key) => { courseBusy.add(key); teacherBlocks.add(key) })
               break
             }
           }
@@ -109,12 +115,13 @@ function makeAssignments(level: number, letter: string, medium = false, courseIn
             if ((subjectDayBlocks.get(dayIndex) ?? 0) > 0) continue
             for (let start = 0; start < timeSlots.length; start += 1) {
               const key = `${weekdays[dayIndex]}|${timeSlots[start]}`
-              if (!courseBusy.has(key)) { fallback = { dayIndex, start }; break }
+              if (!courseBusy.has(key) && !teacherBlocks.has(key)) { fallback = { dayIndex, start }; break }
             }
           }
           if (!fallback) break
           const key = `${weekdays[fallback.dayIndex]}|${timeSlots[fallback.start]}`
           courseBusy.add(key)
+          teacherBlocks.add(key)
           subjectDayBlocks.set(fallback.dayIndex, (subjectDayBlocks.get(fallback.dayIndex) ?? 0) + 1)
           sessions.push({ asignatura, teacherUsername, docente: teacherNames[teacherIndex] ?? `Docente ${teacherUsername}`, dia: weekdays[fallback.dayIndex], jornada: journey, hora: `${timeSlots[fallback.start]} · ${timeSlots[fallback.start]}`, sala, bloques: 1 })
         }
@@ -135,16 +142,17 @@ function makeStudent(index: number, course: string, level: string): Student {
 const allStudents: Student[] = []
 export const courses: Course[] = []
 let studentIndex = 0
+const teacherBusy = new Map<string, Set<string>>()
 for (let level = 1; level <= 8; level += 1) for (const letter of ['A', 'B', 'C', 'D']) {
   const courseName = `${level}° Básico ${letter}`
-  const assignments = makeAssignments(level, letter, false, courses.length)
+  const assignments = makeAssignments(level, letter, false, courses.length, teacherBusy)
   const roster = Array.from({ length: 30 + courses.length % 7 }, () => makeStudent(studentIndex++, courseName, `${level}° Básico`))
   allStudents.push(...roster)
   courses.push({ id: `curso-${level}basico-${letter}`, nombre: assignments[0].asignatura, curso: courseName, horario: 'Horario semanal', teacherUsername: assignments[0].teacherUsername, students: roster, asignaturas: assignments })
 }
 for (let level = 1; level <= 4; level += 1) for (const letter of ['A', 'B', 'C']) {
   const courseName = `${level}° Medio ${letter}`
-  const assignments = makeAssignments(level, letter, true, courses.length)
+  const assignments = makeAssignments(level, letter, true, courses.length, teacherBusy)
   const roster = Array.from({ length: 30 + courses.length % 7 }, () => makeStudent(studentIndex++, courseName, `${level}° Medio`))
   allStudents.push(...roster)
   courses.push({ id: `curso-${level}medio-${letter}`, nombre: assignments[0].asignatura, curso: courseName, horario: 'Horario semanal', teacherUsername: assignments[0].teacherUsername, students: roster, asignaturas: assignments })
